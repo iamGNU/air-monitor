@@ -26,6 +26,7 @@ import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 import air_monitor as am
+import desktop_entry
 import link_health as lh
 import payloads
 from session import Session
@@ -53,15 +54,14 @@ def notify(window, title, body):
     (and anywhere without notify-send): a pop-up from a system tray icon, when there is a tray."""
     if shutil.which("notify-send"):
         try:
-            subprocess.Popen(["notify-send", "--app-name=Air Monitor", "--icon=network-wireless", title, body],
+            subprocess.Popen(["notify-send", "--app-name=Air Monitor", f"--icon={desktop_entry.ICON_PNG}", title, body],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
     elif QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
         tray = getattr(window, "_tray", None)
         if tray is None:
-            icon = window.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_MessageBoxInformation)
-            tray = window._tray = QtWidgets.QSystemTrayIcon(icon, window)
+            tray = window._tray = QtWidgets.QSystemTrayIcon(window.windowIcon(), window)
             tray.setToolTip("Air Monitor")
             tray.show()
         tray.showMessage(title, body)
@@ -1430,8 +1430,10 @@ class Main(QtWidgets.QMainWindow):
 
 
 def setup_app(app, theme=None):
-    """Apply the light or dark theme (default: follow the system) and return its colours."""
+    """Name and icon, then the light or dark theme (default: follow the system). Returns the theme's colours."""
     app.setApplicationName("Air Monitor")
+    app.setDesktopFileName(desktop_entry.APP_ID)  # the Wayland app id: the desktop finds the icon by it
+    app.setWindowIcon(QtGui.QIcon(desktop_entry.ICON_PNG))
     c = (DARK if theme == "dark" else LIGHT) if theme else DARK if is_dark(app) else LIGHT
     app.setStyle("Fusion")
     app.setPalette(palette(c))
@@ -1443,7 +1445,16 @@ def setup_app(app, theme=None):
 def run(args):
     if getattr(args, "radio", None) is not None:
         am.configure(args.radio)                  # the receiver module this window (and its Worker) uses
-    app = QtWidgets.QApplication(sys.argv)
+    if not args.screenshot:
+        desktop_entry.install()                   # Linux: the menu entry that gives the window its icon
+    if sys.platform == "win32":                   # Windows: own taskbar button and icon, not Python's
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AirMonitor")
+        except (AttributeError, OSError):
+            pass
+    QtGui.QGuiApplication.setDesktopFileName(desktop_entry.APP_ID)   # before the app exists, so the desktop
+    app = QtWidgets.QApplication(sys.argv)                            # portal can register it under this name
     c = setup_app(app, args.theme)
     if args.screenshot and not args.settings:     # screenshot runs must not change the user's saved choices
         args.settings = os.path.join(tempfile.gettempdir(), "air-monitor-test.ini")

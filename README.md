@@ -13,6 +13,8 @@ See what is happening on the 2440 MHz LoRa link of the swarm mesh radio, live, w
 No HackRF? Press **Try the demo**: it plays an example recording, so you can learn the screen first.
 
 The first `./air-monitor` sets up the Python packages it needs (in `.venv`) if they are not installed already.
+On Linux it also adds **Air Monitor** to the applications menu, with its icon (the desktop needs this entry to show
+the icon). Delete `~/.local/share/applications/air-monitor.desktop` to remove it; the next start adds it again.
 
 ### On Windows
 
@@ -114,4 +116,6 @@ The presets (`SENSITIVITY`) and limits (`CLIP_DB`, `WEAK_SNR_DB`) are at the top
 - `tools/bench_sweep.py`: the gain sweep for tuning the presets.
 - `tools/demo_capture.py`: makes the demo recording (cached in the temp folder on first use).
 - `tools/lora_phy.py`: LoRa encode/decode in plain Python, used to decode the packets.
+- `tools/desktop_entry.py`: the Linux applications-menu entry that gives the window its icon.
+- `tools/icons/`: the icon (`air-monitor.svg`; `air-monitor.png` is the same at 256 px).
 - `tests/`: run with `python3 -m unittest discover tests`.

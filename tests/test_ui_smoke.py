@@ -59,6 +59,11 @@ class Window(unittest.TestCase):
         self.addCleanup(lambda: (w.stop(), w.close()))
         return w
 
+    def test_icon(self):
+        self.assertEqual(self.app.desktopFileName(), "air-monitor")      # matches the menu entry's file name
+        self.assertFalse(self.app.windowIcon().isNull())
+        self.assertFalse(self.window().windowIcon().isNull())
+
     def test_demo(self):
         w = self.window("--demo", "--no-details")
         self.assertEqual(w.stack.currentIndex(), 0, "welcome page before Start")
