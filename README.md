@@ -46,6 +46,10 @@ The demo works without the HackRF tools.
   weak. **Find best** tries all three for a few seconds each and keeps the one that loses the fewest packets.
 - **Show details**: the spectrum, the raw LNA/VGA gains, the technical columns (Δt, length, CRC, level, SNR,
   frequency error, duration, hex) and the receiver health.
+- **Tour** (top): a walk round the screen, one part at a time. Without a HackRF running it plays the demo
+  meanwhile, and goes back to the start page at the end.
+- **Clear** (beside Start): empties the screen (counts, pictures, messages and history) and counts again
+  from zero.
 - **⋯ menu**: play the demo or a recording, record raw radio data, alerts on/off, open the logs folder, help.
 
 After **Stop**, the status line sums up the session and **View summary** shows all the numbers. If the HackRF is
@@ -108,6 +112,7 @@ The presets (`SENSITIVITY`) and limits (`CLIP_DB`, `WEAK_SNR_DB`) are at the top
 - `air-monitor`, `air-monitor.bat`: the launchers (Linux/macOS, Windows).
 - `tools/air_monitor.py`: the receiver (HackRF input, burst detection, LoRa decoding) and the command line.
 - `tools/air_monitor_ui.py`: the window.
+- `tools/ui_tour.py`: the guided tour (the **Tour** button).
 - `tools/link_health.py`: the plain-language rules: status line, ratings, sensitivity presets, "Find best",
   alerts, reconnecting and error messages. The thresholds to tune on the bench are at the top.
 - `tools/payloads.py`: what the packets say, and lost-packet counting from the nodes' packet numbers.

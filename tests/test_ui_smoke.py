@@ -64,6 +64,83 @@ class Window(unittest.TestCase):
         self.assertFalse(self.app.windowIcon().isNull())
         self.assertFalse(self.window().windowIcon().isNull())
 
+    def test_clear_button(self):
+        w = self.window("--demo", "--no-details")
+        g = {b: b.geometry() for b in (w.tour_btn, w.clear_btn, w.btn)}
+        self.assertTrue(g[w.tour_btn].right() < g[w.clear_btn].left() < g[w.clear_btn].right() < g[w.btn].left())
+        self.assertNotIn("Clear", [a.text() for a in w.more_btn.menu().actions()])   # the button replaces it
+        self.assertFalse(w.clear_btn.isEnabled(), "nothing to clear on the start page")
+        w.start()
+        self.assertTrue(w.clear_btn.isEnabled())
+        self.assertTrue(wait_for(lambda: w.table.rowCount() >= 2 and w.count["ok"] >= 2, 40))
+        w.toggle()                                                       # stopped: Clear still empties it all
+        w.clear_btn.click()
+        self.assertEqual((w.count["ok"], w.table.rowCount(), w.tiles["ok"].v.text()), (0, 0, "0"))
+        self.assertTrue(all(v != v for v in w.wf.flat), "the waterfall is empty (NaN)")
+        self.assertIsNone(w.img.image)
+        self.assertEqual(len(w.tl_t), 0)
+
+    def test_tour_from_the_start_page(self):
+        from pyqtgraph.Qt import QtCore, QtTest
+        w = self.window("--no-details")
+        self.assertEqual((w.source, w.stack.currentIndex()), ("hackrf", 0))
+        w.tour_btn.click()
+        self.assertEqual((w.source, w.stack.currentIndex()), ("demo", 1), "the demo plays during the tour")
+        self.assertTrue(wait_for(lambda: w.tour is not None, 5))
+        t = w.tour
+        titles = [st.title for st in t.steps]
+        self.assertEqual(titles, ["Is it working?", "The numbers", "What's on the air", "Packets", "History",
+                                  "Messages", "Sensitivity", "Details", "Start, stop and more"])  # no Spectrum
+        w.activateWindow()
+        t.setFocus()
+        QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Space)               # Space moves the tour on ...
+        self.assertEqual(t.i, 1)
+        self.assertIsNotNone(w.worker, "... and doesn't stop the demo")
+        QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Left)
+        self.assertEqual(t.i, 0)
+        for _ in titles:
+            self.assertTrue(w.centralWidget().rect().contains(t.card.geometry()), t.title.text())
+            self.assertTrue(t.hole().intersects(t.rect()), t.title.text())   # the part is on screen
+            t.go(+1)
+        self.assertIsNone(w.tour)
+        self.assertEqual((w.source, w.stack.currentIndex()), ("hackrf", 0), "back to the start page")
+        self.assertIsNone(w.worker)
+        self.assertEqual((w.count["ok"], w.table.rowCount()), (0, 0), "nothing left over from the demo")
+        self.assertFalse(w.clear_btn.isEnabled())
+
+    def test_tour_text_fits(self):
+        from pyqtgraph.Qt import QtGui
+        w = self.window("--demo", "--details")
+        w.start()
+        font = self.app.font()
+        self.addCleanup(self.app.setFont, font)
+        for size in (9, 11, 13, 15):                                     # small to large desktop fonts
+            f = QtGui.QFont(font)
+            f.setPointSize(size)
+            self.app.setFont(f)
+            w.start_tour()
+            t = w.tour
+            for st in t.steps:
+                QtWidgets.QApplication.processEvents()
+                need = t.text.heightForWidth(t.text.width())
+                self.assertGreaterEqual(t.text.height(), need, f"{size} pt: {st.title}: text squeezed")
+                self.assertGreaterEqual(t.text.y(), t.title.geometry().bottom(), f"{size} pt: {st.title}")
+                self.assertTrue(w.centralWidget().rect().contains(t.card.geometry()), f"{size} pt: {st.title}")
+                t.go(+1)
+            self.assertIsNone(w.tour)
+
+    def test_tour_while_listening(self):
+        w = self.window("--demo", "--details")
+        w.start()
+        w.start_tour()
+        t = w.tour
+        self.assertIn("Spectrum", [st.title for st in t.steps])
+        from pyqtgraph.Qt import QtCore, QtTest
+        QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Escape)              # Esc skips the rest
+        self.assertIsNone(w.tour)
+        self.assertEqual((w.source, w.stack.currentIndex()), ("demo", 1), "the demo keeps playing")
+        self.assertIsNotNone(w.worker)
+
     def test_demo(self):
         w = self.window("--demo", "--no-details")
         self.assertEqual(w.stack.currentIndex(), 0, "welcome page before Start")

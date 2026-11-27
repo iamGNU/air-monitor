@@ -30,6 +30,7 @@ import desktop_entry
 import link_health as lh
 import payloads
 from session import Session
+from ui_tour import Step, Tour
 
 Qt = QtCore.Qt
 WF_ROWS = 200                         # waterfall rows, one per 50 ms read: 10 s
@@ -359,6 +360,9 @@ class Main(QtWidgets.QMainWindow):
         self.fb = None                              # "Find best" in progress
         self.notice = None                          # (Status, until): a result shown for a few seconds
         self.last_hist = 0.0
+        self.tour = None                            # the guided tour, while it is on screen
+        self.touring = False
+        self.tour_from = None                       # the source to go back to, when the tour played the demo
         self.retry_proc = QtCore.QProcess(self)
         self.retry_proc.finished.connect(self.hackrf_checked)
         self.retry_timer = QtCore.QTimer(self)
@@ -428,13 +432,24 @@ class Main(QtWidgets.QMainWindow):
         self.rec_pill = named(QtWidgets.QLabel(), "rec")
         self.rec_pill.hide()
         bar.addWidget(self.rec_pill)
+        self.tour_btn = QtWidgets.QPushButton("Tour")
+        self.tour_btn.setToolTip(tip("A quick walk around this screen: what each part shows. Without a HackRF "
+                                     "running, it plays the demo meanwhile."))
+        self.tour_btn.clicked.connect(self.start_tour)
+        self.clear_btn = QtWidgets.QPushButton("Clear")
+        self.clear_btn.setToolTip(tip("Empty the screen: counts, pictures, messages and history. Counting starts "
+                                      "again from zero."))
+        self.clear_btn.clicked.connect(self.clear)
+        for b in (self.tour_btn, self.clear_btn):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            bar.addWidget(b)
         self.btn = named(QtWidgets.QPushButton("▶  Start"), "primary")
         self.btn.setMinimumWidth(110)
         self.btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn.setToolTip("Start or stop listening (Space)")
         self.btn.clicked.connect(self.toggle)
         bar.addWidget(self.btn)
-        more = named(QtWidgets.QToolButton(), "more")
+        more = self.more_btn = named(QtWidgets.QToolButton(), "more")
         more.setText("⋯")
         more.setToolTip("More: demo, recordings, logs folder, help")
         more.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -465,8 +480,8 @@ class Main(QtWidgets.QMainWindow):
         self.act_alert.setChecked(self.alerts_on)
         self.act_alert.toggled.connect(self.alerts_toggled)
         m.addAction("Open logs folder").triggered.connect(self.open_logs)
-        m.addAction("Clear").triggered.connect(self.clear)
         m.addSeparator()
+        m.addAction("Take the tour").triggered.connect(self.start_tour)
         m.addAction("How to read this screen").triggered.connect(self.show_help)
         return m
 
@@ -555,6 +570,7 @@ class Main(QtWidgets.QMainWindow):
         split.setHandleWidth(10)
         f_mhz = (am.FC + (np.arange(am.NFFT) - am.NFFT // 2) * am.FS / am.NFFT) / 1e6
         self.f_mhz = f_mhz
+        self.cards = {}
         lo_ch, hi_ch = (am.CH - am.BW / 2) / 1e6, (am.CH + am.BW / 2) / 1e6
 
         # spectrum (details)
@@ -569,6 +585,7 @@ class Main(QtWidgets.QMainWindow):
         self.c_mean = self.spec.plot(pen=pg.mkPen("#3a8fd8", width=1))
         self.peak = None
         f, v = card("Spectrum", "now (blue) and peak hold (orange) · dBFS · MHz")
+        self.cards["spectrum"] = f
         v.addWidget(self.spec, 1)
         self.detail_widgets.append(f)
         split.addWidget(f)
@@ -603,6 +620,7 @@ class Main(QtWidgets.QMainWindow):
             f"<span style='color:{c['bad']}'>●</span> damaged &nbsp;&nbsp;"
             f"<span style='color:{c['other']}'>●</span> other signal"), "hint")
         f, v = card("What's on the air", "last 10 s · newest at the top · brighter = stronger · MHz", legend)
+        self.cards["waterfall"] = f
         f.setToolTip(tip("A waterfall: each row is 50 ms of radio, newest at the top. Brighter means a stronger "
                          "signal. The dashed lines mark your LoRa channel; each packet is a bright bar between "
                          "them, with a tick to its right showing whether it was read."))
@@ -626,6 +644,7 @@ class Main(QtWidgets.QMainWindow):
         self.marks = pg.ScatterPlotItem(size=9, pen=None)
         self.tl.addItem(self.marks)
         f, v = card("Packets", "last 2 s · each spike is one transmission")
+        self.cards["packets"] = f
         f.setToolTip(tip("Radio power on your LoRa channel over the last 2 seconds. Every transmission is a "
                          "spike; the dot on top shows what it was. Evenly spaced spikes are the nodes taking "
                          "turns (their time slots)."))
@@ -667,12 +686,14 @@ class Main(QtWidgets.QMainWindow):
         self.hist_lost = pg.ScatterPlotItem(size=7, pen=None, brush=pg.mkBrush(c["bad"]))
         self.hist.addItem(self.hist_lost)
         f, v = card("History", "last 10 min · packets per second · red = packets lost")
+        self.cards["history"] = f
         f.setToolTip(tip("How the link has been doing: packets read per second, in 5 s steps. A drop to zero "
                          "means nothing was heard; red dots mark moments when packets were lost."))
         v.addWidget(self.hist, 1)
         split.addWidget(f)
 
         f, v = card("Messages", "newest first")
+        self.cards["messages"] = f
         v.addWidget(t, 1)
         split.addWidget(f)
         t.setMinimumHeight(48)
@@ -684,7 +705,7 @@ class Main(QtWidgets.QMainWindow):
     def build_footer(self):
         bar = QtWidgets.QHBoxLayout()
         bar.setSpacing(8)
-        lab = named(QtWidgets.QLabel("Sensitivity"), "muted")
+        lab = self.sens_label = named(QtWidgets.QLabel("Sensitivity"), "muted")
         lab.setToolTip(tip("How much the HackRF amplifies what it hears. <b>Normal</b> suits most cases. Use "
                            "<b>Low</b> if the status says the signal is too strong, <b>High</b> if it is weak. "
                            "Changing it restarts the radio for about a second."))
@@ -787,6 +808,13 @@ class Main(QtWidgets.QMainWindow):
             self.session = Session(self.source_label(), time.time())
         self.c_hist.setData([], [])
         self.hist_lost.clear()
+        self.wf[:] = np.nan                         # the pictures too (drawn again by the next data)
+        self.img.clear()
+        self.c_mean.setData([], [])
+        self.c_max.setData([], [])
+        self.tl_t.clear()
+        self.tl_db.clear()
+        self.c_tl.setData([], [])
         self.refresh()
 
     def gains(self):
@@ -1167,8 +1195,72 @@ class Main(QtWidgets.QMainWindow):
             "numbers (also saved next to the packet log). If the HackRF is unplugged, listening starts again "
             "by itself when it is back.</p>"
             "<p><b>Show details</b>: the spectrum, the raw gains and the technical columns, for experts.</p>"
+            "<p><b>Tour</b> walks you round the screen one part at a time. <b>Clear</b> empties the screen "
+            "and counts again from zero.</p>"
             "<p>Hover over anything to see what it means. Space starts and stops listening.</p>")
         box.exec()
+
+    # ----- the guided tour
+    def tour_steps(self):
+        return [
+            Step(self.status_card, "Is it working?",
+                 "This line says, in plain words, what is happening and what to do about it. Green means all is "
+                 "well; it offers a button when there is something to fix."),
+            Step(list(self.tiles.values()), "The numbers",
+                 "Packets read correctly, the share lost or damaged, how loud your nodes are at the HackRF "
+                 "(Signal) and how clearly they stand out from the noise (Quality)."),
+            Step(self.cards["spectrum"], "Spectrum",
+                 "Everything the HackRF hears right now (blue), and the highest each frequency has reached "
+                 "(orange). The green band is your LoRa channel."),
+            Step(self.cards["waterfall"], "What's on the air",
+                 "A waterfall: each row is 50 ms of radio, newest at the top, brighter = stronger. Every packet is "
+                 "a bright bar between the dashed lines, with a tick beside it: green = read OK, red = damaged, "
+                 "grey = some other signal (Wi-Fi, Bluetooth…)."),
+            Step(self.cards["packets"], "Packets",
+                 "The last 2 seconds of your channel. Each spike is one transmission, and its dot says what it "
+                 "was. Evenly spaced spikes are the nodes taking turns."),
+            Step(self.cards["history"], "History",
+                 "Packets per second over the last 10 minutes. Red dots mark lost packets."),
+            Step(self.cards["messages"], "Messages", "What each packet said, newest first."),
+            Step([self.sens_label, *self.sens.buttons(), self.find_btn], "Sensitivity",
+                 "For the live HackRF: if the signal is too strong or too weak, change it here, or let Find best "
+                 "try all three and keep the best."),
+            Step(self.details_btn, "Details",
+                 "Show details adds the spectrum, the raw HackRF gains, more numbers and the receiver's health. "
+                 "Hide details takes them away again."),
+            Step([self.tour_btn, self.clear_btn, self.btn, self.more_btn], "Start, stop and more",
+                 "Start and stop listening here (or press Space). Clear empties the screen and counts again from "
+                 "zero. The ⋯ menu has the demo, recordings, the logs folder and help. Hover over anything to see "
+                 "what it means."),
+        ]
+
+    def start_tour(self):
+        if self.touring:
+            return
+        self.touring = True
+        if self.stack.currentIndex() == 0:          # nothing on screen yet: play the demo during the tour
+            self.tour_from = self.source
+            self.use_source("demo")
+            QtCore.QTimer.singleShot(400, self.show_tour)    # once the screen has laid itself out
+        else:
+            self.show_tour()
+
+    def show_tour(self):
+        self.tour = Tour(self.centralWidget(), self.tour_steps(), self.c["accent"])
+        self.tour.finished.connect(self.tour_finished)
+        self.tour.start()
+
+    def tour_finished(self):
+        self.tour, self.touring = None, False
+        if self.tour_from is not None:              # the tour played the demo: back to the start page, as it was
+            self.stop(end_session=True)
+            self.source, self.tour_from = self.tour_from, None
+            self.last_session = None
+            self.clear()
+            self.stack.setCurrentIndex(0)
+            self.update_subtitle()
+            self.update_controls()
+            self.refresh()
 
     def closeEvent(self, e):
         self.settings.setValue("geometry", self.saveGeometry())
@@ -1358,6 +1450,7 @@ class Main(QtWidgets.QMainWindow):
         if self.session and now - self.last_hist >= 1.0:
             self.update_history(now)
         self.status_card.setVisible(self.stack.currentIndex() == 1 or bool(self.error))
+        self.clear_btn.setEnabled(self.stack.currentIndex() == 1)          # the start page has nothing to clear
         self.tile_refresh()
         if self.rec_path:
             try:
