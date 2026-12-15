@@ -84,16 +84,22 @@ class DemoDecode(unittest.TestCase):
             self.assertEqual(p["data"], b"")
 
 
-def capture(packets, seconds):
-    """int8 IQ like the HackRF's: (start_s, payload, amplitude) packets over the demo's receiver noise."""
+def capture(packets, seconds, ppm=0.0):
+    """int8 IQ like the HackRF's: (start_s, payload, amplitude) packets over the demo's receiver noise.
+    ppm: the transmitter's clock this far fast against the HackRF's, which raises its carrier by ppm and shortens
+    its symbols by the same share (one crystal sets both)."""
     import numpy as np
+    from scipy.interpolate import CubicSpline
     import lora_phy as phy
     rng = np.random.default_rng(3)
     n = int(np.ceil(seconds * am.FS / am.BLOCK)) * am.BLOCK
     x = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * demo.NOISE
-    shift = 2 * np.pi * am.OFFSET / am.FS
+    shift = 2 * np.pi * (am.OFFSET + ppm * 1e-6 * am.CH) / am.FS
     for t, payload, amp in packets:
         z = np.conj(np.array(phy.modulate(phy.encode_symbols(payload), am.FS)))
+        if ppm:                                                    # the same waveform, played faster
+            n_in = np.arange(len(z))
+            z = CubicSpline(n_in, z)(np.arange(int(len(z) / (1 + ppm * 1e-6))) * (1 + ppm * 1e-6))
         i = int(t * am.FS)
         x[i:i + len(z)] += amp * z * np.exp(1j * shift * (i + np.arange(len(z))))
     iq = np.empty(2 * n, np.int8)
@@ -126,6 +132,18 @@ class LongPackets(unittest.TestCase):
         sent = [(0.05 + 0.1 * k, data_packet(k, 255), a) for k, a in enumerate((STRONG, WEAK))]
         got = capture(sent, 0.4)
         self.assertEqual([p["data"] for p in got if p["kind"] == "ok"], [d for _, d, _ in sent])
+
+    def test_clock_offset(self):
+        """A node's crystal off against the HackRF's moves its carrier and stretches its symbols together: about
+        16 ppm (-38.7 kHz) on the bench, 1-12-2026, when every full packet failed. Up to 40 ppm (the SX1281's
+        crystal spec is +-10 to 20 ppm, the HackRF's 20) the longest packets must still read."""
+        for ppm in (-40, -16, 16, 40):
+            sent = [(0.05 + 0.1 * k, data_packet(k, 243), a) for k, a in enumerate((STRONG, WEAK))]
+            got = capture(sent, 0.3, ppm)
+            with self.subTest(ppm=ppm):
+                self.assertEqual([p["data"] for p in got if p["kind"] == "ok"], [d for _, d, _ in sent])
+                for p in got:
+                    self.assertAlmostEqual(p["cfo_khz"], ppm * am.CH / 1e9, delta=3)
 
     def test_beacon_right_after_a_weak_data_packet(self):     # the nodes send a beacon ~40 ms after data
         sent = []

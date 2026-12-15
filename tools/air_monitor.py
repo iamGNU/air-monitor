@@ -92,10 +92,10 @@ def configure(radio):
 
 
 # --------------------------------------------------------------------------------------------- LoRa DSP
-def fpeaks(x, starts, ref):
-    """Dechirped FFT peak of each window x[s:s+N]: (fractional bin, peak magnitude, peak / mean)."""
+def fpeaks(x, starts, ref, step=1):
+    """Dechirped FFT peak of each window x[s:s+N*step:step]: (fractional bin, peak magnitude, peak / mean)."""
     starts = np.asarray(starts, dtype=np.int64)
-    m = np.abs(sfft.fft(x[starts[:, None] + np.arange(N)] * ref, axis=1, workers=WORKERS))
+    m = np.abs(sfft.fft(x[starts[:, None] + step * np.arange(N)] * ref, axis=1, workers=WORKERS))
     k = m.argmax(axis=1)
     r = np.arange(len(k))
     a, b, c = m[r, (k - 1) % N], m[r, k], m[r, (k + 1) % N]
@@ -130,8 +130,10 @@ def preamble_snr_db(x, starts):
     return 10 * np.log10(max(snr, 1e-3))
 
 
-def decode_symbols(x, start):
-    """numpy port of lora_phy.decode_symbols. Returns dict(sync, syms, cfo_hz) or None."""
+def decode_symbols(x, start, full=None, ph=0):
+    """numpy port of lora_phy.decode_symbols. Returns dict(sync, syms, cfo_hz) or None.
+    x: one sample phase at chip rate; full (optional): all OS phases, with x[j] = full[ph + OS * j], so the
+    payload windows can follow the timing drift a quarter chip at a time."""
     if start + N > len(x):
         return None
     p0 = fpeaks(x, [start], DOWN)[0][0]
@@ -161,17 +163,36 @@ def decode_symbols(x, start):
     pre = fpeaks(x, np.arange(ks - 6 * N, ks - N, N), DOWN)[0]
     c = (pre[0] + np.mean(wrap(pre - pre[0]))) % N
 
-    def syms_at(starts):
-        return (np.round(wrap(fpeaks(x, starts, DOWN)[0] - c)).astype(int) % N).tolist()
+    def syms_at(starts, late=0.0):
+        """Symbols in the windows at starts; late: how far (chips) each true symbol start is after its window's
+        start, which moves the dechirped peak down by that much."""
+        return (np.round(wrap(fpeaks(x, starts, DOWN)[0] - c + late)).astype(int) % N).tolist()
 
-    sync = tuple(syms_at([ks, ks + N]))
-    pay = ks + sfd
-    count = min(MAX_SYMBOLS + 8, (len(x) - pay) // N)                  # up to the longest packet
-    syms = syms_at(pay + N * np.arange(count)) if count > 0 else []
     # Frequency error: an upchirp's dechirped peak moves with (CFO - timing), a downchirp's with (CFO + timing).
     down = fpeaks(x, [ks + 2 * N], UP)[0][0]
     cfo_bins = (wrap(c) + wrap(down)) / 2
-    return dict(sync=sync, syms=syms, cfo_hz=-cfo_bins * HZ_PER_BIN, ks=ks,
+    cfo_hz = -cfo_bins * HZ_PER_BIN
+    sync = tuple(syms_at([ks, ks + N]))
+    pay = ks + sfd
+    # One crystal sets a node's carrier and its chip clock, so a carrier ppm off (against the HackRF) means
+    # symbols that much shorter or longer: over a full 255-byte packet 16 ppm adds up to ~0.7 chip, enough to
+    # misread the end. Space the windows by the measured ppm and correct the rest of a chip in the peak.
+    spacing = N / (1 + cfo_hz / CH)
+    count = min(MAX_SYMBOLS + 8, int((len(x) - pay - N - 1) // spacing) + 1)   # up to the longest packet
+    syms = []
+    if count > 0:
+        at = pay + spacing * np.arange(count)                       # symbol starts, in chips of x
+        if full is None:
+            starts = np.round(at).astype(np.int64)
+            syms = syms_at(starts, at - starts)
+        else:
+            fine = ph + OS * at                                     # the same, in samples of full
+            starts = np.round(fine).astype(np.int64)
+            ok = starts + OS * (N - 1) < len(full)
+            starts, fine = starts[ok], fine[ok]
+            peaks = fpeaks(full, starts, DOWN, step=OS)[0]
+            syms = (np.round(wrap(peaks - c + (fine - starts) / OS)).astype(int) % N).tolist()
+    return dict(sync=sync, syms=syms, cfo_hz=cfo_hz, ks=ks,
                 snr_db=preamble_snr_db(x, np.arange(ks - 6 * N, ks - N, N)))
 
 
@@ -373,7 +394,8 @@ class Receiver:
 
     def _packet(self, bu, s_chip, e_chip, floor):
         i0, i1 = (s_chip - self.buf0) * OS, (e_chip - self.buf0) * OS
-        segs = [self.buf[i0 + ph:i1 + ph:OS] for ph in range(OS)]       # the 4 sample phases, at chip rate
+        full = self.buf[i0:i1 + OS]
+        segs = [full[ph:i1 - i0 + ph:OS] for ph in range(OS)]           # the 4 sample phases, at chip rate
         start = 5 * N                                    # one block into the burst, like lora_phy.find_packets
         body = self.buf[(bu["start"] * N - self.buf0) * OS:(bu["end"] * N - self.buf0) * OS]
         level = float(np.mean(np.abs(body) ** 2)) if len(body) else floor
@@ -394,7 +416,7 @@ class Receiver:
         first, where = True, None
         for ph in np.argsort(sharp)[::-1]:
             try:
-                r = decode_symbols(segs[ph], start)
+                r = decode_symbols(segs[ph], start, full, ph)
                 if r is None:
                     continue
                 length, hdr_ok, data, crc_ok = phy.decode_payload(r["syms"])
