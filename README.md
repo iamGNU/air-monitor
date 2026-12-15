@@ -38,6 +38,10 @@ The demo works without the HackRF tools.
 - **What's on the air**: a waterfall of the last 10 s, newest at the top; brighter means stronger. The dashed
   lines mark the LoRa channel, where each packet shows as a bright bar. The thin column beside it has a tick for
   every packet: green = read OK, red = damaged, grey = some other signal (Wi-Fi, Bluetooth…).
+- **Whole band** (above the waterfall, or the ⋯ menu): the whole 2.4 GHz band, 2400-2500 MHz, live from
+  `hackrf_sweep`: the Wi-Fi channels most networks use (1, 6, 11), Bluetooth's calling channels, your channel, how
+  busy each MHz is, and quieter places for your channel. It uses the HackRF, so listening pauses while it is open.
+  (2440 MHz is inside Wi-Fi channel 6, so Wi-Fi bursts there are normal.)
 - **Packets**: the channel over the last 2 s. Each spike is one transmission; evenly spaced spikes are the nodes
   taking turns.
 - **History**: packets per second over the last 10 minutes; red dots mark lost packets.
@@ -116,6 +120,8 @@ The presets (`SENSITIVITY`) and limits (`CLIP_DB`, `WEAK_SNR_DB`) are at the top
 - `tools/air_monitor_ui.py`: the window.
 - `tools/ui_tour.py`: the guided tour (the **Tour** button).
 - `tools/ui_closeup.py`: the packet close-up (click a message).
+- `tools/ui_band.py`, `tools/band.py`: the whole-band view, and its numbers (reading `hackrf_sweep`, how busy,
+  Wi-Fi channels).
 - `tools/link_health.py`: the plain-language rules: status line, ratings, sensitivity presets, "Find best",
   alerts, reconnecting and error messages. The thresholds to tune on the bench are at the top.
 - `tools/payloads.py`: what the packets say, and lost-packet counting from the nodes' packet numbers.

@@ -8,11 +8,13 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import air_monitor as am  # noqa: E402
 import demo_capture  # noqa: E402
+import test_band  # noqa: E402  (sweeps as hackrf_sweep prints them)
 
 try:
-    from pyqtgraph.Qt import QtWidgets
+    from pyqtgraph.Qt import QtCore, QtWidgets
     import air_monitor_ui as ui
 except ImportError:                                   # PyQt6 or pyqtgraph not installed
     ui = None
@@ -89,8 +91,9 @@ class Window(unittest.TestCase):
         self.assertTrue(wait_for(lambda: w.tour is not None, 5))
         t = w.tour
         titles = [st.title for st in t.steps]
-        self.assertEqual(titles, ["Is it working?", "The numbers", "What's on the air", "Packets", "History",
-                                  "Messages", "Sensitivity", "Details", "Start, stop and more"])  # no Spectrum
+        self.assertEqual(titles, ["Is it working?", "The numbers", "What's on the air", "The whole band",
+                                  "Packets", "History", "Messages", "Sensitivity", "Details",
+                                  "Start, stop and more"])                                     # no Spectrum
         w.activateWindow()
         t.setFocus()
         QtTest.QTest.keyClick(t, QtCore.Qt.Key.Key_Space)               # Space moves the tour on ...
@@ -165,6 +168,80 @@ class Window(unittest.TestCase):
         w.clear_btn.click()
         self.assertEqual(len(w.closeups), 0)
         d.close()
+
+    def band_view(self, command=None):
+        import ui_band
+        d = ui_band.BandView(None, self.c, 16, 20, command=command)
+        self.addCleanup(d.done, 0)
+        return d
+
+    def test_band_view(self):
+        d = self.band_view()
+        d.show()
+        text = test_band.busy_band(sweeps=230)
+        step = len(text) // 23
+        for k in range(23):                                               # 100 ms of sweeps per piece
+            d.feed(text[k * step:(k + 1) * step])
+            d.tick()
+        self.assertGreaterEqual(d.sweeps, 200)
+        self.assertIsNotNone(d.img.image)
+        self.assertEqual(d.status.head.text(), "Your channel (2440 MHz) is busy 50 % of the time")
+        detail = d.status.detail.text()
+        self.assertIn("inside Wi-Fi channel 6", detail)
+        self.assertIn("Quieter places for it: ", detail)
+        heights = d.bars.opts["height"]
+        self.assertAlmostEqual(heights[40], 50, delta=3)                  # 2440-2441 MHz
+        self.assertLess(heights[75], 2)                                   # 2475-2476 MHz: quiet
+        d.occ.hits[:] = 0                                                 # a quiet band: nowhere is better
+        d.ticks = 0
+        d.feed(test_band.sweep_lines(lambda f: -72.0) * 2)
+        d.tick()
+        self.assertTrue(d.status.detail.text().endswith("No place in the band is much quieter right now."))
+
+    def test_band_view_errors(self):
+        d = self.band_view(["no-such-program-hackrf_sweep"])
+        d.start()
+        self.assertEqual(d.status.head.text(), "HackRF software isn't installed")
+        self.assertFalse(d.retry.isHidden())
+        fail = "import sys; sys.stderr.write('hackrf_open() failed: HACKRF_ERROR_NOT_FOUND (-5)\\n'); sys.exit(1)"
+        d = self.band_view([sys.executable, "-c", fail])
+        d.start()
+        self.assertTrue(wait_for(lambda: d.status.head.text() == "HackRF not found", 10), d.status.head.text())
+        self.assertIn("press Try again", d.status.detail.text())
+        self.assertFalse(d.retry.isHidden())
+
+    def test_band_view_stops_the_sweep(self):
+        feed = (f"import sys, time; sys.stdout.write(open({test_band.REAL!r}).read()); sys.stdout.flush(); "
+                f"time.sleep(60)")
+        d = self.band_view([sys.executable, "-c", feed])
+        d.start()
+        self.assertTrue(wait_for(lambda: d.sweeps >= 3, 10))
+        proc = d.proc
+        t = time.time()
+        d.done(0)                                                          # Close
+        self.assertLess(time.time() - t, 3)
+        self.assertEqual(proc.state(), QtCore.QProcess.ProcessState.NotRunning)
+        self.assertEqual(d.status.head.text(), "Looking across 2400–2500 MHz…")   # no error for a normal close
+
+    def test_band_view_pauses_listening(self):
+        import ui_band
+        w = self.window("--demo", "--no-details")
+        seen = []
+        start, run = ui_band.BandView.start, ui_band.BandView.exec
+        ui_band.BandView.start = lambda d: None
+        ui_band.BandView.exec = lambda d: seen.append(w.worker is None)
+        self.addCleanup(setattr, ui_band.BandView, "start", start)
+        self.addCleanup(setattr, ui_band.BandView, "exec", run)
+        w.band_btn.click()                                                 # not listening: stays that way
+        self.assertEqual(seen, [True])
+        self.assertIsNone(w.worker)
+        w.start()
+        session = w.session
+        w.band_btn.click()                                                 # listening: paused, then carries on
+        self.assertEqual(seen, [True, True])
+        self.assertIsNotNone(w.worker)
+        self.assertIs(w.session, session)
+        self.assertIn("See the whole 2.4 GHz band", [a.text() for a in w.more_btn.menu().actions()])
 
     def test_demo(self):
         w = self.window("--demo", "--no-details")

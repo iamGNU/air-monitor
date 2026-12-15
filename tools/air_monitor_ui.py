@@ -484,6 +484,7 @@ class Main(QtWidgets.QMainWindow):
         self.act_alert.setChecked(self.alerts_on)
         self.act_alert.toggled.connect(self.alerts_toggled)
         m.addAction("Open logs folder").triggered.connect(self.open_logs)
+        m.addAction("See the whole 2.4 GHz band").triggered.connect(self.show_band)
         m.addSeparator()
         m.addAction("Take the tour").triggered.connect(self.start_tour)
         m.addAction("How to read this screen").triggered.connect(self.show_help)
@@ -604,7 +605,7 @@ class Main(QtWidgets.QMainWindow):
         wfw.setXRange(f_mhz[0], f_mhz[-1], padding=0)
         wfw.setYRange(0, WF_ROWS, padding=0)
         wfw.getAxis("left").setTicks([[(WF_ROWS - 8, "now"), (WF_ROWS / 2, "5 s ago"), (12, "10 s ago")]])
-        wfw.getAxis("left").setWidth(56)
+        wfw.getAxis("left").setWidth(64)
         wfw.setMinimumHeight(115)                     # the main picture: the other cards give way first
         edge = pg.mkPen(255, 255, 255, 170, width=1, style=Qt.PenStyle.DashLine)
         for x in (lo_ch, hi_ch):
@@ -623,7 +624,19 @@ class Main(QtWidgets.QMainWindow):
             f"<span style='color:{c['ok']}'>●</span> read OK &nbsp;&nbsp;"
             f"<span style='color:{c['bad']}'>●</span> damaged &nbsp;&nbsp;"
             f"<span style='color:{c['other']}'>●</span> other signal"), "hint")
-        f, v = card("What's on the air", "last 10 s · newest at the top · brighter = stronger · MHz", legend)
+        right = QtWidgets.QWidget()
+        h = QtWidgets.QHBoxLayout(right)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(14)
+        h.addWidget(legend)
+        self.band_btn = named(QtWidgets.QPushButton("Whole band"), "link")
+        self.band_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.band_btn.setToolTip(tip("See the whole 2.4 GHz band, 2400-2500 MHz: Wi-Fi, Bluetooth and your channel "
+                                     "among them, how busy your channel is and where it is quieter. Needs the "
+                                     "HackRF; listening pauses while it is open."))
+        self.band_btn.clicked.connect(self.show_band)
+        h.addWidget(self.band_btn)
+        f, v = card("What's on the air", "last 10 s · newest at the top · brighter = stronger · MHz", right)
         self.cards["waterfall"] = f
         f.setToolTip(tip("A waterfall: each row is 50 ms of radio, newest at the top. Brighter means a stronger "
                          "signal. The dashed lines mark your LoRa channel; each packet is a bright bar between "
@@ -638,7 +651,7 @@ class Main(QtWidgets.QMainWindow):
         self.tl.setYRange(-80, -10)
         self.tl.getAxis("bottom").setTicks([[(-2, "2 s ago"), (-1.5, ""), (-1, "1 s ago"), (-0.5, ""),
                                              (0, "now")]])
-        self.tl.getAxis("left").setWidth(56)
+        self.tl.getAxis("left").setWidth(64)
         self.tl.setMinimumHeight(36)
         self.tl.setLabel("left", "dBFS")
         self.tl.getAxis("left").setTicks([[(-20, "-20"), (-70, "-70")]])     # few labels: the card is short
@@ -684,7 +697,7 @@ class Main(QtWidgets.QMainWindow):
         self.hist.setYRange(0, 1)
         self.hist.getAxis("bottom").setTicks([[(-10, "10 min ago"), (-7.5, ""), (-5, "5 min ago"), (-2.5, ""),
                                                (0, "now")]])
-        self.hist.getAxis("left").setWidth(56)
+        self.hist.getAxis("left").setWidth(64)
         self.hist.getAxis("left").setStyle(showValues=False)    # the shape matters; the rate is in the status
         self.c_hist = self.hist.plot(pen=pg.mkPen(c["accent"], width=1.5))
         self.hist_lost = pg.ScatterPlotItem(size=7, pen=None, brush=pg.mkBrush(c["bad"]))
@@ -1186,6 +1199,9 @@ class Main(QtWidgets.QMainWindow):
             "brighter means stronger. The dashed lines mark your LoRa channel: every packet is a bright bar "
             "between them, with a tick beside it: green = read OK, red = damaged, grey = some other signal "
             "(Wi-Fi, Bluetooth…).</p>"
+            "<p><b>Whole band</b> (above the waterfall, or the ⋯ menu): the whole 2.4 GHz band from 2400 to "
+            "2500 MHz with Wi-Fi, Bluetooth and your channel marked, how busy your channel is and quieter places "
+            "for it. It uses the HackRF, so listening pauses while it is open.</p>"
             "<p><b>Packets</b>: the last 2 seconds of the channel. Each spike is one transmission; evenly "
             "spaced spikes are the nodes taking turns.</p>"
             "<p><b>History</b>: packets per second over the last 10 minutes; red dots mark lost packets.</p>"
@@ -1206,6 +1222,22 @@ class Main(QtWidgets.QMainWindow):
             "and counts again from zero.</p>"
             "<p>Hover over anything to see what it means. Space starts and stops listening.</p>")
         box.exec()
+
+    # ----- the whole band
+    def show_band(self):
+        """The band view uses the HackRF itself: stop listening while it is open, then carry on."""
+        from ui_band import BandView
+        resume = self.worker is not None or self.waiting
+        if self.fb:
+            self.cancel_find_best(restart=False)
+        self.stop()
+        self.stop_waiting()
+        dlg = BandView(self, self.c, *self.gains())
+        dlg.start()
+        dlg.exec()
+        dlg.deleteLater()
+        if resume:
+            self.start(new_session=False)
 
     # ----- packet close-up
     def show_closeup(self, row, _col=0):
@@ -1237,6 +1269,9 @@ class Main(QtWidgets.QMainWindow):
                  "A waterfall: each row is 50 ms of radio, newest at the top, brighter = stronger. Every packet is "
                  "a bright bar between the dashed lines, with a tick beside it: green = read OK, red = damaged, "
                  "grey = some other signal (Wi-Fi, Bluetooth…)."),
+            Step(self.band_btn, "The whole band",
+                 "Opens the whole 2.4 GHz band, 2400 to 2500 MHz: Wi-Fi, Bluetooth and your channel among them. "
+                 "It shows how busy your channel is and where it is quieter. It needs the HackRF."),
             Step(self.cards["packets"], "Packets",
                  "The last 2 seconds of your channel. Each spike is one transmission, and its dot says what it "
                  "was. Evenly spaced spikes are the nodes taking turns."),
