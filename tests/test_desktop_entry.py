@@ -38,7 +38,13 @@ class Entry(unittest.TestCase):
             path = de.install(data_home=home, platform="linux")
             self.assertEqual(path, os.path.join(home, "applications", "air-monitor.desktop"))
             with open(path, encoding="utf-8") as f:
-                self.assertEqual(f.read(), de.entry_text())
+                e = parse(f.read())
+            icon = e["Icon"]
+            self.assertEqual(os.path.dirname(icon), os.path.join(home, "air-monitor"))
+            with open(icon, "rb") as a, open(de.ICON_SVG, "rb") as b:
+                self.assertEqual(a.read(), b.read())                      # a copy of this Air Monitor's icon
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), de.entry_text(icon=icon))
             os.utime(path, (0, 0))
             self.assertEqual(de.install(data_home=home, platform="linux"), path)
             self.assertEqual(os.stat(path).st_mtime, 0)                   # unchanged: not rewritten
@@ -46,8 +52,32 @@ class Entry(unittest.TestCase):
                 f.write("[Desktop Entry]\nExec=/old/place/air-monitor\n")
             de.install(data_home=home, platform="linux")                   # the folder moved: refreshed
             with open(path, encoding="utf-8") as f:
-                self.assertEqual(f.read(), de.entry_text())
+                self.assertEqual(f.read(), de.entry_text(icon=icon))
             self.assertEqual(os.listdir(os.path.dirname(path)), ["air-monitor.desktop"])
+
+    def test_new_icon_gets_a_new_name(self):
+        """GNOME keeps the old picture while Icon= stays the same: a changed icon must change the entry."""
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            svg = os.path.join(root, "tools", "icons", "air-monitor.svg")
+            os.makedirs(os.path.dirname(svg))
+            icons = []
+            for picture in ("<svg>old</svg>", "<svg>new</svg>"):
+                with open(svg, "w") as f:
+                    f.write(picture)
+                path = de.install(root=root, data_home=home, platform="linux")
+                with open(path, encoding="utf-8") as f:
+                    icons.append(parse(f.read())["Icon"])
+                with open(icons[-1]) as f:
+                    self.assertEqual(f.read(), picture)
+            self.assertNotEqual(icons[0], icons[1])
+            self.assertEqual(os.listdir(os.path.join(home, "air-monitor")), [os.path.basename(icons[1])])  # old gone
+
+    def test_icon_copy_fails(self):                                         # the entry then uses the icon itself
+        with tempfile.TemporaryDirectory() as home:
+            open(os.path.join(home, "air-monitor"), "w").close()            # a file where the folder should be
+            path = de.install(data_home=home, platform="linux")
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(parse(f.read())["Icon"], de.ICON_SVG)
 
     def test_not_on_other_systems(self):
         with tempfile.TemporaryDirectory() as home:
