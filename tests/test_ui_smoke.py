@@ -141,6 +141,31 @@ class Window(unittest.TestCase):
         self.assertEqual((w.source, w.stack.currentIndex()), ("demo", 1), "the demo keeps playing")
         self.assertIsNotNone(w.worker)
 
+    def test_closeup(self):
+        import pyqtgraph as pg
+        w = self.window("--demo", "--no-details")
+        w.start()
+        self.assertTrue(wait_for(lambda: w.table.rowCount() >= 3, 40))
+        w.show_closeup(0)                                                # a click on the newest message
+        d = w.closeup_dlg
+        self.assertTrue(d.isVisible() and d.card.isVisible())
+        self.assertIn(w.table.item(0, 3).text(), d.head.text())
+        names = [it.textItem.toPlainText() for it in d.parts if isinstance(it, pg.TextItem)]
+        self.assertEqual(names, ["Preamble", "Sync word", "Start", "Header", "Data"])
+        self.assertIsNotNone(d.img.image)
+        w.closeups.clear()                                               # an old message: its picture is gone
+        w.show_closeup(0)
+        self.assertEqual(d.head.text(), "No close-up for this packet")
+        self.assertFalse(d.card.isVisible())
+        keep, ui.KEEP_CLOSEUPS = ui.KEEP_CLOSEUPS, 3                     # only the last few are kept
+        self.addCleanup(setattr, ui, "KEEP_CLOSEUPS", keep)
+        self.assertTrue(wait_for(lambda: len(w.closeups) == 3 and w.next_id >= w.table.rowCount(), 10))
+        w.show_closeup(0)
+        self.assertTrue(d.card.isVisible())
+        w.clear_btn.click()
+        self.assertEqual(len(w.closeups), 0)
+        d.close()
+
     def test_demo(self):
         w = self.window("--demo", "--no-details")
         self.assertEqual(w.stack.currentIndex(), 0, "welcome page before Start")

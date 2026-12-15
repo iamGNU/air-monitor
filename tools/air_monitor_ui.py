@@ -41,6 +41,7 @@ COLS = ["Time", "Status", "Quality", "Message", "Δt ms", "Len", "CRC", "Level d
         "Dur ms", "Hex"]
 SIMPLE_COLS = 4                       # the simple view shows the first four columns
 MEASURE_S = 4.0                       # "Find best": seconds of packets measured at each sensitivity
+KEEP_CLOSEUPS = 200                   # packet close-ups kept (about 40 KB each at SF7)
 
 LIGHT = dict(bg="#f4f5f7", card="#ffffff", border="#e1e4e8", text="#1c2026", muted="#6b7280", accent="#2563eb",
              accent_hover="#1d4ed8", sel="#e6eefc", ok="#2e9d4f", warn="#c27c00", bad="#d9534f", idle="#8a929c",
@@ -363,6 +364,9 @@ class Main(QtWidgets.QMainWindow):
         self.tour = None                            # the guided tour, while it is on screen
         self.touring = False
         self.tour_from = None                       # the source to go back to, when the tour played the demo
+        self.closeups = collections.OrderedDict()   # packet id -> what the close-up shows, for the last packets
+        self.next_id = 0
+        self.closeup_dlg = None
         self.retry_proc = QtCore.QProcess(self)
         self.retry_proc.finished.connect(self.hackrf_checked)
         self.retry_timer = QtCore.QTimer(self)
@@ -692,8 +696,9 @@ class Main(QtWidgets.QMainWindow):
         v.addWidget(self.hist, 1)
         split.addWidget(f)
 
-        f, v = card("Messages", "newest first")
+        f, v = card("Messages", "newest first · click one for a close-up")
         self.cards["messages"] = f
+        t.cellClicked.connect(self.show_closeup)
         v.addWidget(t, 1)
         split.addWidget(f)
         t.setMinimumHeight(48)
@@ -796,6 +801,7 @@ class Main(QtWidgets.QMainWindow):
     def clear(self):
         self.reset_stats()
         self.table.setRowCount(0)
+        self.closeups.clear()
         self.peak = None
         self.recent.clear()
         self.mark_pts = []
@@ -1187,7 +1193,8 @@ class Main(QtWidgets.QMainWindow):
             "out from the nodes' packet numbers; for other nodes this tile shows <b>Damaged</b>: packets that "
             "failed their check). <b>Signal</b>: how loud the nodes are at the HackRF. <b>Quality</b>: how "
             "clearly they stand out from the noise.</p>"
-            "<p><b>Messages</b>: what each packet said, newest first (the v0.1 nodes send a packet number).</p>"
+            "<p><b>Messages</b>: what each packet said, newest first (the v0.1 nodes send a packet number). "
+            "Click one for a close-up: the packet drawn large, chirp by chirp, with its parts named.</p>"
             "<p><b>Sensitivity</b>: Normal suits most cases. If the status says the signal is too strong, pick "
             "Low (or press the button in the status line); if it is weak, pick High. <b>Find best</b> tries all "
             "three and keeps the best.</p>"
@@ -1199,6 +1206,20 @@ class Main(QtWidgets.QMainWindow):
             "and counts again from zero.</p>"
             "<p>Hover over anything to see what it means. Space starts and stops listening.</p>")
         box.exec()
+
+    # ----- packet close-up
+    def show_closeup(self, row, _col=0):
+        item = self.table.item(row, 0)
+        pid = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if pid is None:                             # not LoRa: nothing to show
+            return
+        if self.closeup_dlg is None:
+            from ui_closeup import CloseUp
+            self.closeup_dlg = CloseUp(self, self.c)
+        self.closeup_dlg.show_packet(self.closeups.get(pid))
+        self.closeup_dlg.show()
+        self.closeup_dlg.raise_()
+        self.closeup_dlg.activateWindow()
 
     # ----- the guided tour
     def tour_steps(self):
@@ -1221,7 +1242,9 @@ class Main(QtWidgets.QMainWindow):
                  "was. Evenly spaced spikes are the nodes taking turns."),
             Step(self.cards["history"], "History",
                  "Packets per second over the last 10 minutes. Red dots mark lost packets."),
-            Step(self.cards["messages"], "Messages", "What each packet said, newest first."),
+            Step(self.cards["messages"], "Messages",
+                 "What each packet said, newest first. Click one to see it close up: the packet drawn large, "
+                 "chirp by chirp."),
             Step([self.sens_label, *self.sens.buttons(), self.find_btn], "Sensitivity",
                  "For the live HackRF: if the signal is too strong or too weak, change it here, or let Find best "
                  "try all three and keep the best."),
@@ -1405,6 +1428,13 @@ class Main(QtWidgets.QMainWindow):
                                "counter": "The node's packet number. Gaps in the numbers are counted as lost "
                                           "packets."}.get(style, ""))
             self.table.setItem(0, i, it)
+        if kind != "other":                         # LoRa: keep its close-up, findable from the row
+            self.next_id += 1
+            self.table.item(0, 0).setData(Qt.ItemDataRole.UserRole, self.next_id)
+            self.closeups[self.next_id] = dict(cu=pk.get("closeup"), time=row[0], label=label, msg=msg,
+                                               snr_db=pk["snr_db"], level_db=pk["level_db"], length=pk["length"])
+            while len(self.closeups) > KEEP_CLOSEUPS:
+                self.closeups.popitem(last=False)
         if self.table.rowCount() > MAX_ROWS:
             self.table.removeRow(MAX_ROWS)
         self.resize_due = True

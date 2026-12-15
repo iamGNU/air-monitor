@@ -42,6 +42,8 @@ The demo works without the HackRF tools.
   taking turns.
 - **History**: packets per second over the last 10 minutes; red dots mark lost packets.
 - **Messages**: what each packet said, newest first. The v0.1 nodes send a packet number ("Packet #2263").
+  Click one for a **close-up**: the packet drawn large, chirp by chirp, with its parts named (preamble, sync word,
+  start, header, data).
 - **Sensitivity**: Normal suits most cases. Use Low if the status says the signal is too strong, High if it is
   weak. **Find best** tries all three for a few seconds each and keeps the one that loses the fewest packets.
 - **Show details**: the spectrum, the raw LNA/VGA gains, the technical columns (Δt, length, CRC, level, SNR,
@@ -113,6 +115,7 @@ The presets (`SENSITIVITY`) and limits (`CLIP_DB`, `WEAK_SNR_DB`) are at the top
 - `tools/air_monitor.py`: the receiver (HackRF input, burst detection, LoRa decoding) and the command line.
 - `tools/air_monitor_ui.py`: the window.
 - `tools/ui_tour.py`: the guided tour (the **Tour** button).
+- `tools/ui_closeup.py`: the packet close-up (click a message).
 - `tools/link_health.py`: the plain-language rules: status line, ratings, sensitivity presets, "Find best",
   alerts, reconnecting and error messages. The thresholds to tune on the bench are at the top.
 - `tools/payloads.py`: what the packets say, and lost-packet counting from the nodes' packet numbers.

@@ -136,6 +136,49 @@ class LongPackets(unittest.TestCase):
         self.assertEqual([p["data"] for p in got if p["kind"] == "ok"], [d for _, d, _ in sent])
 
 
+class CloseUp(unittest.TestCase):
+    """The picture behind "click a message for a close-up" (air_monitor.packet_closeup)."""
+
+    def test_parts_and_chirps(self):
+        import numpy as np
+        import lora_phy as phy
+        sym = am.N / am.BW * 1e3                                      # ms per symbol
+        sent = [(0.05, b"hello close-up", STRONG), (0.12, b"a weak one", WEAK)]
+        got = capture(sent, 0.25)
+        self.assertEqual([p["data"] for p in got], [d for _, d, _ in sent])
+        for p, (_, payload, _) in zip(got, sent):
+            cu = p["closeup"]
+            self.assertEqual([n for n, _, _ in cu["parts"]], ["Preamble", "Sync word", "Start", "Header", "Data"])
+            starts, ends = [a for _, a, _ in cu["parts"]], [b for _, _, b in cu["parts"]]
+            self.assertAlmostEqual(starts[0], 0.0)                       # time 0 = the packet starts
+            self.assertEqual(starts[1:], ends[:-1])                      # the parts follow on
+            lengths = np.diff([0.0] + ends) / sym
+            want = [phy.PREAMBLE, 2, 2.25, 8, len(phy.encode_symbols(payload)) - 8]
+            self.assertTrue(np.allclose(lengths, want, atol=0.02), (lengths, want))
+            self.assertLessEqual(cu["x0_ms"], -0.5 * sym)                # a little room either side
+            self.assertGreaterEqual(cu["x0_ms"] + cu["ms"], ends[-1] + 0.5 * sym)
+            self.assertAlmostEqual((cu["f_lo_mhz"] + cu["f_hi_mhz"]) / 2, am.CH / 1e6, delta=0.05)
+            img = cu["img"]
+            self.assertEqual(img.dtype, np.uint8)
+            # one preamble chirp: its brightest row sweeps across the channel, downwards as the HackRF sees it
+            col_ms = cu["x0_ms"] + (np.arange(img.shape[0]) + 0.5) * cu["ms"] / img.shape[0]
+            rows = img[(col_ms > 2.15 * sym) & (col_ms < 2.85 * sym)].argmax(axis=1)
+            self.assertTrue((np.diff(rows) <= 0).all(), rows)
+            self.assertGreater(rows[0] - rows[-1], 0.4 * img.shape[1], rows)
+
+    def test_long_packet_is_capped(self):
+        got = capture([(0.05, data_packet(1, 255), STRONG)], 0.15)
+        cols = got[0]["closeup"]["img"].shape[0]                         # about 8000 if it weren't capped
+        self.assertTrue(0.9 * am.CLOSEUP_COLS < cols <= am.CLOSEUP_COLS, cols)
+
+    def test_demo(self):
+        for p in decode_demo(loops=1):
+            if p["kind"] == "other":
+                self.assertIsNone(p["closeup"])
+            else:
+                self.assertEqual(len(p["closeup"]["parts"]), 5)
+
+
 class OtherRadioSettings(unittest.TestCase):
     """The demo made and decoded at other settings (air-monitor.toml): every LoRa packet of the first loop."""
 

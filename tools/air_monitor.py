@@ -171,8 +171,41 @@ def decode_symbols(x, start):
     # Frequency error: an upchirp's dechirped peak moves with (CFO - timing), a downchirp's with (CFO + timing).
     down = fpeaks(x, [ks + 2 * N], UP)[0][0]
     cfo_bins = (wrap(c) + wrap(down)) / 2
-    return dict(sync=sync, syms=syms, cfo_hz=-cfo_bins * HZ_PER_BIN,
+    return dict(sync=sync, syms=syms, cfo_hz=-cfo_bins * HZ_PER_BIN, ks=ks,
                 snr_db=preamble_snr_db(x, np.arange(ks - 6 * N, ks - N, N)))
+
+
+CLOSEUP_COLS = 2048                   # a packet close-up is at most this many columns wide
+
+
+def packet_closeup(x, t0, parts=()):
+    """A picture of one packet, for the close-up in the window: a spectrogram of the channel.
+    x: channel samples at FS (channel centre at 0 Hz, frequencies the way round the waterfall shows them);
+    t0: the sample where the packet starts (time 0); parts: (name, first sample, end sample) of its parts.
+    Returns dict(img, x0_ms, ms, f_lo_mhz, f_hi_mhz, parts): img is uint8 [time, frequency], 0 just above the
+    noise and 255 at the packet's brightest; parts in ms from the packet start."""
+    hop = max(1, N * OS // 16)                                   # 16 columns per symbol
+    win = 1 << int(np.ceil(np.log2(OS * np.sqrt(N))))            # the window that draws a chirp sharpest
+    if len(x) < win:
+        return None
+    cols = (len(x) - win) // hop + 1
+    if cols > CLOSEUP_COLS:                                      # long packet: coarser in time
+        hop = -(-(len(x) - win) // (CLOSEUP_COLS - 1))
+        cols = (len(x) - win) // hop + 1
+    nfft = 2 * win
+    frames = x[np.arange(cols)[:, None] * hop + np.arange(win)] * np.hanning(win).astype(np.float32)
+    spec = np.fft.fftshift(np.abs(sfft.fft(frames, nfft, axis=1, workers=WORKERS)) ** 2, axes=1)
+    freqs = (np.arange(nfft) - nfft // 2) * FS / nfft
+    keep = np.abs(freqs) <= 0.625 * BW
+    db = 10 * np.log10(spec[:, keep] + 1e-20)
+    lo = np.percentile(db, 50) + 3                               # the noise stays dark ...
+    hi = max(np.percentile(db, 99.5), lo + 10)                   # ... and the chirps bright
+    img = np.clip((db - lo) * (255 / (hi - lo)), 0, 255).astype(np.uint8)
+    ms = 1e3 / FS
+    centre = (np.arange(cols) * hop + win / 2 - t0) * ms        # time of each column's centre
+    return dict(img=img, x0_ms=float(centre[0] - hop * ms / 2), ms=float(cols * hop * ms),
+                f_lo_mhz=float((CH + freqs[keep][0]) / 1e6), f_hi_mhz=float((CH + freqs[keep][-1]) / 1e6),
+                parts=[(name, (a - t0) * ms, (b - t0) * ms) for name, a, b in parts])
 
 
 # --------------------------------------------------------------------------------------------- receiver
@@ -349,7 +382,7 @@ class Receiver:
                   dur_ms=(bu["end"] - bu["start"]) * N / BW * 1e3 if bu["strong"] else None,
                   level_db=10 * np.log10(level + 1e-20), snr_db=10 * np.log10(level / floor + 1e-20),
                   kind="other", length=None, header_ok=None, crc_ok=None, data=b"", sync=None,
-                  cfo_khz=None, dt_ms=None)
+                  cfo_khz=None, dt_ms=None, closeup=None)
         if not (bu["pre"] or any(looks_like_lora(sg, start) for sg in segs)):
             return pk                                    # no LoRa preamble seen: Wi-Fi, Bluetooth, noise
         pk["kind"] = "bad"
@@ -358,7 +391,7 @@ class Receiver:
         self.last_lora_chip = chip0
         # try the sample phases, sharpest preamble first; keep the first that passes the CRC
         sharp = [float(np.sum(fpeaks(s, start + N * np.arange(4), DOWN)[2])) for s in segs]
-        first = True
+        first, where = True, None
         for ph in np.argsort(sharp)[::-1]:
             try:
                 r = decode_symbols(segs[ph], start)
@@ -370,11 +403,39 @@ class Receiver:
             if first or (hdr_ok and crc_ok):
                 pk.update(sync=r["sync"], cfo_khz=r["cfo_hz"] / 1e3, length=length, header_ok=hdr_ok,
                           data=data, crc_ok=crc_ok, snr_db=r["snr_db"])
+                where = (r["ks"], length if hdr_ok else None)
                 first = False
             if hdr_ok and crc_ok:
                 pk["kind"] = "ok"
                 break
+        try:
+            pk["closeup"] = self._closeup(bu, s_chip, e_chip, where)
+        except Exception:                                 # noqa: BLE001  (the picture must never cost a packet)
+            pk["closeup"] = None
         return pk
+
+    def _closeup(self, bu, s_chip, e_chip, where):
+        """The close-up picture of a LoRa packet (see packet_closeup). where: (chip of the first sync symbol,
+        payload length or None), in chips from s_chip, when the packet was decoded far enough."""
+        if where:
+            ks, length = where
+            pre, sfd = ks - phy.PREAMBLE * N, ks + 2 * N
+            pay = sfd + int(2.25 * N)
+            parts = [("Preamble", pre, ks), ("Sync word", ks, sfd), ("Start", sfd, pay)]
+            if length is not None:
+                end = pay + len(phy.encode_symbols(bytes(length))) * N
+                parts += [("Header", pay, pay + 8 * N), ("Data", pay + 8 * N, end)]
+            else:
+                end = pay + 8 * N
+                parts.append(("Header", pay, end))
+            t0 = pre
+        else:
+            t0, parts = 4 * N, []                         # the burst starts 4 blocks into the segment
+            end = bu["end"] * N - s_chip if bu["strong"] else t0 + 40 * N
+        a, b = max(0, t0 - N), min(e_chip - s_chip, end + N)
+        i0 = (s_chip - self.buf0) * OS
+        x = np.conj(self.buf[i0 + a * OS:i0 + b * OS])  # undo the receiver's conjugate: as on the waterfall
+        return packet_closeup(x, (t0 - a) * OS, [(n, (p - a) * OS, (q - a) * OS) for n, p, q in parts])
 
 
 # --------------------------------------------------------------------------------------------- sources
